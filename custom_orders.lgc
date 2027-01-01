@@ -1,0 +1,63 @@
+// PowerLanguage Strategy - Custom Orders Version (Compilable)
+//$Language Easylanguage
+//$Debug On
+//$StrictMode Off
+
+[IntrabarOrderGeneration = False]
+
+Inputs:
+    TP_Points(10),
+    SP_Points(10),
+    TradeDirection(1);
+
+// TradeDirection:
+//  1  = BUY
+// -1  = SELL
+
+// =====================================================
+// VARIABLES
+// =====================================================
+Vars:
+    LastEntryBar(0),
+    EntryPriceStored(0);  // Temporary: captures entry price once
+
+// =====================================================
+// ENTRY LOGIC
+// =====================================================
+If MarketPosition = 0 and CurrentBar <> LastEntryBar then
+Begin
+    If TradeDirection = 1 then
+    Begin
+        Buy ("LongEntry") next bar at market;
+        // Capture entry price immediately after order submission
+        EntryPriceStored = EntryPrice;
+        LastEntryBar = CurrentBar;
+    End
+    Else If TradeDirection = -1 then
+    Begin
+        SellShort ("ShortEntry") next bar at market;
+        EntryPriceStored = EntryPrice;
+        LastEntryBar = CurrentBar;
+    End;
+End;
+
+// =====================================================
+// PROTECTIVE ORDERS - CUSTOM PLACEMENT
+// =====================================================
+// Place ONLY once, on the bar after entry
+// Using stored entry price to avoid EntryPrice changing every bar
+
+// For LONGS (MarketPosition = 1):
+If MarketPosition = 1 and CurrentBar = LastEntryBar + 1 then
+Begin
+    // These orders will be submitted "next bar" at the calculated prices
+    Sell ("LongSL") next bar at EntryPriceStored - SP_Points stop;
+    Sell ("LongTP") next bar at EntryPriceStored + TP_Points limit;
+End
+
+// For SHORTS (MarketPosition = -1):
+Else If MarketPosition = -1 and CurrentBar = LastEntryBar + 1 then
+Begin
+    BuyToCover ("ShortSL") next bar at EntryPriceStored + SP_Points stop;
+    BuyToCover ("ShortTP") next bar at EntryPriceStored - TP_Points limit;
+End;

@@ -1,0 +1,53 @@
+// PowerLanguage Strategy - Fixed Version
+//$Language Easylanguage
+//$Debug On
+//$StrictMode Off
+
+[IntrabarOrderGeneration = False]
+
+Inputs:
+    TP_Points(10),
+    SP_Points(10),
+    TradeDirection(1);
+
+// TradeDirection:
+//  1  = BUY
+// -1  = SELL
+
+// =====================================================
+// VARIABLES
+// =====================================================
+Vars:
+    LastEntryBar(0);
+
+// =====================================================
+// ENTRY LOGIC
+// =====================================================
+// Only enter when flat and not already entered today
+If MarketPosition = 0 and CurrentBar <> LastEntryBar then
+Begin
+    If TradeDirection = 1 then
+    Begin
+        Buy ("LongEntry") next bar at market;
+    End
+    Else If TradeDirection = -1 then
+    Begin
+        SellShort ("ShortEntry") next bar at market;
+    End;
+    
+    // Track the entry bar immediately
+    LastEntryBar = CurrentBar;
+End;
+
+// =====================================================
+// PROTECTIVE STOPS & TARGETS
+// =====================================================
+// Use MultiCharts built-in functions - they handle price referencing correctly
+// Place ONLY once, on the bar after entry (CurrentBar = LastEntryBar + 1)
+
+If MarketPosition <> 0 and CurrentBar = LastEntryBar + 1 then
+Begin
+    // SetStopLoss and SetProfitTarget use the entry price internally
+    SetStopLoss(SP_Points);       // SL: entry price - SP_Points
+    SetProfitTarget(TP_Points);   // TP: entry price + TP_Points
+End;

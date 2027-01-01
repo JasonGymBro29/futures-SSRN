@@ -1,0 +1,223 @@
+{*******************************************************************************
+ HFT 1‑Tick Strategy — Orderflow & DOM Inversion
+ Timeframe: 1‑tick bars
+ 
+ Logic:
+   1. Check orderflow for ≥2 executions at a specific price level
+   2. Check DOM for institutional trades ≥20 contracts at that level
+   3. Validate minimum size per institutional trade
+   4. Enter opposite direction with SL=1 tick, TP=3 ticks (3x risk)
+*******************************************************************************}
+
+Inputs:
+    // Institutional trade filters
+    InstMinTrades( 2 ),         // ελάχιστη αριθμος institutional trades σε level
+    InstMinContracts( 20 ),     // ελάχιστος ολικουσιος contracts (sum)
+    InstMinSizePerTrade( 1 ),   // ελάχιστος μεγεθος καθενιο institutional trade (contracts)
+    
+    // Trade management
+    TradeQty( 1 ),              // θέση μεγεθος (contracts)
+    TickSize( 1 ),              // τικ size (1 για 1‑tick bars)
+    
+    // Level detection
+    LevelLookback( 10 ),        // bars back για να δεις level
+    MinOrderflowTriggers( 2 ),  // ελάχιστον orders σε orderflow level
+    
+    // TP/Risk settings
+    RiskMultiplier( 3 );        // TP = Risk * Multiplier (3x default)
+
+Variables:
+    // ========== Orderflow Data Series ==========
+    // TODO: Replace these with your actual orderflow data series/functions from your data feed
+    OF_PriceLevel( 0 ),         // price level from orderflow analysis (highest volume price etc.)
+    OF_OrderCount( 0 ),         // number of orders executed at OF_PriceLevel
+    OF_TotalContracts( 0 ),     // total contracts traded at OF_PriceLevel
+    
+    // ========== DOM Data Series ==========
+    // TODO: Replace these with your actual DOM data series/functions from your data feed
+    DOM_BidSize( 0 ),           // current bid size from DOM
+    DOM_AskSize( 0 ),           // current ask size from DOM
+    DOM_InstBidCount( 0 ),      // institutional bid orders count at level
+    DOM_InstAskCount( 0 ),      // institutional ask orders count at level
+    DOM_InstTotalContracts( 0 ),// institutional total contracts at level
+    DOM_InstTradeSize( 0 ),     // size of individual institutional trade
+    
+    // ========== Level Tracking ==========
+    CurrentLevelPrice( 0 ),     // price level that meets both orderflow + DOM criteria
+    LevelHasInstitutional( false ), // flag: does level have institutional activity
+    InstitutionalBuyPressure( false ), // institutional buying dominance
+    InstitutionalSellPressure( false ), // institutional selling dominance
+    
+    // ========== Signal & Trade Variables ==========
+    EntrySignal( false ),
+    TradeDirection( 0 ),        // 1 = Long, -1 = Short, 0 = None
+    EntryPrice( 0 ),
+    StopPrice( 0 ),
+    TargetPrice( 0 ),
+    TradeExecuted( false );
+
+{ ==================== 1. ΠΡΟΊΝΗΜΕΡΟΠΟΙΗΣΗ (Bar Open) ==================== }
+// Runs on every new 1‑tick bar – analyze orderflow and DOM
+
+// -------------------------------------------------------------------
+// 1A. Orderflow Analysis:
+//    Find price level with ≥ MinOrderflowTriggers executions
+// -------------------------------------------------------------------
+// TODO: Implement based on your orderfeed data.
+// Example placeholder logic – replace with actual data retrieval:
+// OF_PriceLevel = OrderFlow.GetVolumeWeightedPrice(); // or similar
+// OF_OrderCount = OrderFlow.GetExecutionCount(OF_PriceLevel);
+// OF_TotalContracts = OrderFlow.GetTotalVolume(OF_PriceLevel);
+
+// For now, use a simple bar‑range check – you must replace with real OF data:
+if CurrentBar <= LevelLookback then begin
+    // Accumulate orderflow data over the lookback period
+    // (This is where you’d integrate your orderflow feed)
+    OF_OrderCount = 0;   // placeholder – set from your data
+    OF_TotalContracts = 0; // placeholder – set from your data
+end;
+
+// Determine if we have a valid orderflow level
+// (≥2 orders at a price level)
+ValidOFLevel = OF_OrderCount >= MinOrderflowTriggers;
+
+// -------------------------------------------------------------------
+// 1B. DOM Analysis:
+//     Check institutional activity at the same price level
+//     – total ≥ InstMinContracts (e.g., ≥20)
+//     – each trade ≥ InstMinSizePerTrade
+// -------------------------------------------------------------------
+// TODO: Implement based on your DOM data feed.
+// Example placeholder logic:
+// DOM_InstTotalContracts = DOM.GetInstitutionalTotalVolume(OF_PriceLevel);
+// DOM_InstBidCount = DOM.GetInstitutionalBidCount();
+// DOM_InstAskCount = DOM.GetInstitutionalAskCount();
+// For each institutional trade: check size ≥ InstMinSizePerTrade
+
+// For now, use placeholders – replace with your DOM data:
+DOM_InstTotalContracts = 0;    // placeholder – institutional total contracts
+DOM_InstBidCount = 0;          // placeholder – institutional bid count
+DOM_InstAskCount = 0;          // placeholder – institutional ask count
+DOM_InstTradeSize = 0;         // placeholder – size per institutional trade
+
+// Check institutional minimum contract requirement
+ValidDOMInstitutional = DOM_InstTotalContracts >= InstMinContracts;
+
+// -------------------------------------------------------------------
+// 1C. Validate minimum size per institutional trade
+// -------------------------------------------------------------------
+// Check that individual institutional trades meet the minimum size
+// This is a simplified check – in practice you’d iterate through
+// institutional orders at the level
+ValidInstTradeSize = (DOM_InstTradeSize >= InstMinSizePerTrade) or
+                     (DOM_InstTotalContracts >= InstMinContracts); // fallback
+
+// -------------------------------------------------------------------
+// 1D. Determine Institutional Direction Pressure
+// -------------------------------------------------------------------
+// Institutional buying pressure = large ask absorption (DOM_InstAskCount > DOM_InstBidCount)
+// Institutional selling pressure = large bid absorption (DOM_InstBidCount > DOM_InstAskCount)
+
+if DOM_InstAskCount > DOM_InstBidCount then
+    InstitutionalBuyPressure = true
+else if DOM_InstBidCount > DOM_InstAskCount then
+    InstitutionalSellPressure = true;
+
+// -------------------------------------------------------------------
+// 1E. Final Level Validation: Both orderflow + DOM criteria met
+// -------------------------------------------------------------------
+if ValidOFLevel and ValidDOMInstitutional and ValidInstTradeSize then begin
+    // Use the orderflow price level as our entry level
+    CurrentLevelPrice = OF_PriceLevel;
+    LevelHasInstitutional = true;
+    
+    // Determine trade direction opposite to institutional pressure
+    if InstitutionalBuyPressure then begin
+        // Institutions are buying → we want to sell (short)
+        TradeDirection = -1;
+    end
+    else if InstitutionalSellPressure then begin
+        // Institutions are selling → we want to buy (long)
+        TradeDirection = 1;
+    end;
+end
+else begin
+    // Reset flags – no valid level found this bar
+    LevelHasInstitutional = false;
+    TradeDirection = 0;
+end;
+
+// -------------------------------------------------------------------
+// 1F. If we have a valid level with directional pressure, prepare entry
+// -------------------------------------------------------------------
+if LevelHasInstitutional and (TradeDirection <> 0) then begin
+    
+    // Entry price is exactly at the validated level
+    EntryPrice = CurrentLevelPrice;
+    
+    // Set Stop Loss: 1 tick against the direction
+    if TradeDirection = 1 then begin  // Long entry
+        // SL 1 tick below entry price
+        StopPrice = EntryPrice - TickSize;
+        // Target: 3x risk = 3 ticks above entry
+        TargetPrice = EntryPrice + (TickSize * RiskMultiplier);
+    end
+    else if TradeDirection = -1 then begin  // Short entry
+        // SL 1 tick above entry price
+        StopPrice = EntryPrice + TickSize;
+        // Target: 3x risk = 3 ticks below entry
+        TargetPrice = EntryPrice - (TickSize * RiskMultiplier);
+    end;
+    
+    // Execute entry with specified trade quantity
+    if TradeDirection = 1 then begin
+        // Long entry at market
+        Buy ("HFT_Long") TradeQty contracts at market;
+        // Place SL: Sell stop from entry
+        Sell ("HFT_SL") from entry ("HFT_Long") next bar at StopPrice stop;
+        // Place TP: Sell limit at target (3x risk)
+        Sell ("HFT_TP") from entry ("HFT_Long") next bar at TargetPrice limit;
+    end
+    else if TradeDirection = -1 then begin
+        // Short entry at market
+        SellShort ("HFT_Short") TradeQty contracts at market;
+        // Place SL: Buy to cover stop from entry
+        BuyToCover ("HFT_SL") from entry ("HFT_Short") next bar at StopPrice stop;
+        // Place TP: Buy to cover limit at target (3x risk)
+        BuyToCover ("HFT_TP") from entry ("HFT_Short") next bar at TargetPrice limit;
+    end;
+    
+    // Mark that trade was executed – reset for next bar
+    TradeExecuted = true;
+    LevelHasInstitutional = false;  // will be rechecked on next bar
+    TradeDirection = 0;
+end;
+
+// -------------------------------------------------------------------
+// 2. ΔΙΑΧΕΙΡΙΣΗ ΘΕΣΗΣ (Position Management)
+// -------------------------------------------------------------------
+// The protective orders (SL/TP) placed above will auto‑execute
+// when price touches them. No additional logic needed here unless
+// you want trailing stops or partial exits.
+
+// Optional: If you want to cancel/replace orders at bar close, add logic here.
+
+{ ========================================================================== }
+{ NOTES FOR CUSTOMIZATION:                                                   }
+{ ========================================================================== }
+{ 1. Orderflow Data Series:                                                  }
+{    Replace OF_PriceLevel, OF_OrderCount, OF_TotalContracts with your       }
+{    actual orderfeed functions – e.g., from Rithmic, CME Direct, or other   }
+{    orderflow providers that integrate with MultiCharts.                     }
+{ 2. DOM Data Series:                                                        }
+{    Replace DOM_InstTotalContracts, DOM_InstBidCount, DOM_InstAskCount,     }
+{    DOM_InstTradeSize with your DOM feed functions – e.g., from            }
+{    Bookmap, DTN/Refinitiv, or proprietary DOM adapters.                    }
+{ 3. The placeholders (TODO comments) must be replaced with your actual      }
+{    data retrieval code – the strategy will not generate signals without      }
+{    real orderflow/DOM series.                                              }
+{ 4. Adjust Inputs: InstMinTrades, InstMinContracts, InstMinSizePerTrade    }
+{    according to your institutional activity profile.                       }
+{ 5. For 1‑tick bars ensure your data feed provides tick‑by‑tick execution   }
+{    data and DOM snapshots at the required frequency.                       }
+{ ========================================================================== }

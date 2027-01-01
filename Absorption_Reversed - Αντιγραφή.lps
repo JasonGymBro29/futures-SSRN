@@ -1,0 +1,205 @@
+{*******************************************************************************
+ ABSORPTION - ORDERFLOW - REVERSED (MultiCharts PowerLanguage Signal)
+ 
+ Modified: 
+   • Long signals → now Short entries (SellShort)
+   • Short signals → now Long entries (Buy)
+   • Take Profit and Stop Loss levels are swapped (TP becomes SL, SL becomes TP)
+   • Trailing direction reversed
+ 
+ LONG : previous candle RED + στο τρέχον μεγάλο SELL trade
+        + το κερί κλείνει ΠΑΝΩ από το τελευταίο μεγάλο sell trade.
+ SHORT: προηγούμενο κερί ΠΡΑΣΙΝΟ + στο τρέχον μεγάλο BUY trade
+        + το κερί κλείνει ΚΑΤΩ από το τελευταίο μεγάλο buy trade.
+ Είσοδο στο πρώτο tick του επόμενου κεριού.
+
+ ΕΞΟΔΟΙ:
+ TP = TPOffset μονάδες πίσω από το μεγάλο trade του σήματος.
+      Κάνει trailing (πλησιάζει με νέα μεγάλα trades, ποτέ δεν απομακρύνεται).
+ SL = στατικό, RiskMultiple φορές την αρχική απόσταση του TP.
+
+ ΑΠΑΡΑΙΤΗΤΑ: Candlestick chart, Build Volume On = Trade Volume,
+ Bar Magnifier = 1 Tick με ιστορικά tick δεδομένα.
+*******************************************************************************}
+
+[IntrabarOrderGeneration = true]        // υπολογισμός σε κάθε tick
+
+Inputs:
+    TradeQty( 2 ),          // συμβόλαια ανά θέση
+    MinContracts( 30 ),     // ελάχιστος όγκος ΕΝΟΣ trade για να θεωρηθεί μεγάλο
+    RiskMultiple( 3 ),      // SL = τόσες φορές την αρχική απόσταση του TP
+    TPOffset( 1.0 ),        // μονάδες πέρα από το trade του σήματος για το αρχικό TP
+    TrailOffset( 1.0 ),     // μονάδες πέρα από νεότερο trade για το trailing TP
+    UseHA( false ),         // true = χρώμα και close από Heikin Ashi
+    DebugPrint( false );    // true = τύπωσε κάθε μεγάλο trade στο Output Log
+
+{ Με IOG ο κώδικας τρέχει σε κάθε tick. Οι μεταβλητές που πρέπει να
+  θυμ remembers την τιμή τους από tick σε tick δηλώνονται IntrabarPersist. }
+Variables:
+    IntrabarPersist LastBar( 0 ),           // για να εντοπίζουμε νέο κερί
+    IntrabarPersist PrevTicks( 0 ),         // όγκος κεριού στο προηγούμενο tick
+    IntrabarPersist PrevTradePrice( 0 ),    // τιμή προηγούμενου trade
+    IntrabarPersist TradeSide( 0 ),         // 1 = buy, -1 = sell
+    IntrabarPersist BigBuyPrice( 0 ),       // τελευταίο großes buy του κεριού
+    IntrabarPersist BigSellPrice( 0 ),      // τελευταίο großes sell του κεριού
+    IntrabarPersist HAStarted( false ),     // έχει αρχικοποιηθεί το Heikin Ashi;
+    IntrabarPersist PrevHAOpen( 0 ),        // HA open προηγούμενου κεριού
+    IntrabarPersist PrevHAClose( 0 ),       // HA close προηγούμενου κεριού
+    IntrabarPersist PrevColor( 0 ),         // 1 = πράσινο, -1 = κόκκινο, 0 = doji
+    IntrabarPersist StopPrice( 0 ),         // στατικό SL
+    IntrabarPersist TargetPrice( 0 ),       // TP (μετακινείται - trailing)
+    IntrabarPersist StopSet( false ),       // το SL υπολογίζεται μία φορά
+
+    TradeSize( 0 ),         // όγκος του τρέχοντος trade
+    NewTarget( 0 ),         // υποψήφιο νέο trailing TP
+    RewardPts( 0 ),         // αρχική απόσταση TP σε μονάδες
+    HAOpenV( 0 ),           // HA open τρέχοντος κεριού
+    HACloseV( 0 ),          // HA close τρέχοντος κεριού
+    SigOpen( 0 ),           // open που χρησιμοποιεί το σήμα (κανονικό ή HA)
+    SigClose( 0 );          // close που χρησιμοποιεί το σήμα (κανονικό ή HA)
+
+{ ==================== 1. ΤΟ ΤΡΕΧΟΝ TRADE ==================== }
+
+// Νέο κερί: μηδενίζουμε τον μετρητή όγκου και τα μεγάλα trades
+if CurrentBar <> LastBar then begin
+    LastBar      = CurrentBar;
+    PrevTicks    = 0;
+    BigBuyPrice  = 0;
+    BigSellPrice = 0;
+end;
+
+// Με Build Volume On = Trade Volume, η διαφορά του Ticks δίνει τον νέο όγκο
+TradeSize = Ticks - PrevTicks;
+PrevTicks = Ticks;
+
+// Πλευρά του trade με tick rule:
+// ανέβησε η τιμή = buy, έπεσε = sell, ίδιο = μένει η προηγούμενη πλευρά
+if PrevTradePrice > 0 then begin
+    if Close > PrevTradePrice then TradeSide = 1;
+    if Close < PrevTradePrice then TradeSide = -1;
+end;
+PrevTradePrice = Close;
+
+// Αποθηκεύουμε την τιμή του τελευταίου μεγάλου trade ανά πλευρά
+if TradeSize >= MinContracts then begin
+    if TradeSide = 1 then BigBuyPrice = Close;
+    if TradeSide = -1 then BigSellPrice = Close;
+    if DebugPrint then
+        Print(Date:0:0, " ", Time:0:0, " side=", TradeSide:0:0,
+              " size=", TradeSize:0:0, " price=", Close:0:2);
+end;
+
+{ ==================== 2. ΔΙΑΧΕΙΡΙΣΗ ΘΕΣΗΣ (κάθε tick) ==================== }
+
+// ---------- ΘΕΣΗ LONG (ΝOW SHORT ENTRY) ----------
+// Οorspronkelijke Long → now Short (SellShort)
+// Conditions reversed: prev red + big sell + close above big sell
+if MarketPosition = -1 then begin
+
+    // Στατικό SL από την πραγματική τιμή εγισής και το αρχικό TP
+    if StopSet = false then begin
+        RewardPts = EntryPrice - TargetPrice;
+        if RewardPts > 0 then begin
+            // SL swapped: now uses original TP level logic inverted
+            StopPrice = EntryPrice + RiskMultiple * RewardPts;
+            StopSet = true;
+        end else
+            Buy ("L_Invalid") next bar at market;     // άνοιxe πέρα από το TP
+    end;
+
+    if StopSet then begin
+        // Trailing TP: μεγάλη BUY trade ανεβαίνει το TP (μόνο προς τα upwards)
+        // Dir reversed: now big buy trade raises the "SL" (which was originally TP)
+        if TradeSize >= MinContracts and TradeSide = 1 then begin
+            NewTarget = Close - TrailOffset;
+            if NewTarget > TargetPrice then TargetPrice = NewTarget;
+        end;
+        // SellShort TP order using the new "TargetPrice" (originally SL level)
+        SellShort ("S_TP_rev") next bar at TargetPrice limit;
+        // SellShort SL order using the new StopPrice (originally TP level)
+        SellShort ("S_SL_rev") next bar at StopPrice stop;
+    end;
+
+// ---------- ΘΕΣΗ SHORT (ΝOW LONG ENTRY) ----------
+// Οorspronkine Short → now Long (Buy)
+// Conditions reversed: prev green + big buy + close below big buy
+if MarketPosition = 1 then begin
+
+    // Στατικό SL από την πραγματική τιμή εγισής και το αρχικό TP
+    if StopSet = false then begin
+        RewardPts = TargetPrice - EntryPrice;
+        if RewardPts > 0 then begin
+            // SL swapped: now uses original TP level logic inverted
+            StopPrice = EntryPrice - RiskMultiple * RewardPts;
+            StopSet = true;
+        end else
+            SellToCover ("S_Invalid") next bar at market;   // άνοιxe πέρα από το TP
+    end;
+
+    if StopSet then begin
+        // Trailing TP: μεγάλο SELL trade κατεβάζει το TP (μόνο προς τα κάτω)
+        // Dir reversed: now big sell trade lowers the "SL" (which was originally TP)
+        if TradeSize >= MinContracts and TradeSide = -1 then begin
+            NewTarget = Close + TrailOffset;
+            if NewTarget < TargetPrice then TargetPrice = NewTarget;
+        end;
+        // Buy to cover TP order using the new "TargetPrice" (originally SL level)
+        BuyToCover ("L_TP_rev") next bar at TargetPrice limit;
+        // Buy to cover SL order using the new StopPrice (originally TP level)
+        BuyToCover ("L_SL_rev") next bar at StopPrice stop;
+    end;
+
+end;
+
+{ ==================== 3. ΚΛΕΙΣΙΜΟ ΚΕΡΙΟΥ: ΣΗΜΑ ==================== }
+
+// BarStatus(1) = 2 σημαίνει: τελευταίος tick του κεριού
+if BarStatus(1) = 2 then begin
+
+    // Heikin Ashi (υπολογίζεται πάντα, χρησιμοποιείται αν UseHA = true)
+    HACloseV = (Open + High + Low + Close) / 4;
+    if HAStarted = false then
+        HAOpenV = (Open + Close) / 2
+    else
+        HAOpenV = (PrevHAOpen + PrevHAClose) / 2;
+    HAStarted   = true;
+    PrevHAOpen  = HAOpenV;
+    PrevHAClose = HACloseV;
+
+    if UseHA then begin
+        SigOpen  = HAOpenV;
+        SigClose = HACloseV;
+    end else begin
+        SigOpen  = Open;
+        SigClose = Close;
+    end;
+
+    // Νέα είσοδος μόνο όταν δεν υπάρχει ανοιχτή θέση
+    if MarketPosition = 0 then begin
+
+        // SHORT (ΝOW LONG direction reversed): κόκκινο -> μεγάλο sell -> κλείσιμο πάνω από αυτό
+        // Reversed from original LONG conditions
+        if PrevColor = -1 and BigSellPrice > 0 and SigClose > BigSellPrice
+           and Close > BigSellPrice - TPOffset then begin
+            TargetPrice = BigSellPrice - TPOffset;
+            StopSet = false;
+            SellShort ("INV_S_rev") TradeQty contracts next bar at market;
+        end;
+
+        // LONG (ΝOW SHORT direction reversed): πράσινο -> μεγάλο buy -> κλείσιμο κάτω από αυτό
+        // Reversed from original SHORT conditions
+        if PrevColor = 1 and BigBuyPrice > 0 and SigClose < BigBuyPrice
+           and Close < BigBuyPrice + TPOffset then begin
+            TargetPrice = BigBuyPrice + TPOffset;
+            StopSet = false;
+            Buy ("INV_L_rev") TradeQty contracts next bar at market;
+        end;
+
+    end;
+
+    // Χρώμα αυτού του κεριού, για τον έλεγχο του επόμενου
+    PrevColor = 0;
+    if SigClose > SigOpen then PrevColor = 1;
+    if SigClose < SigOpen then PrevColor = -1;
+
+end;
